@@ -1,0 +1,12 @@
+# Dependencias Python para Equity Research OpenSpec
+# Instalacion automatica via setup-python-env.ps1
+
+requests>=2.31.0
+pandas>=2.1.0
+numpy>=1.26.0
+matplotlib>=3.8.0
+yfinance>=0.2.40
+edgartools>=3.0.0
+pypdf>=4.2.0
+beautifulsoup4>=4.12.0
+lxml>=5.1.0
