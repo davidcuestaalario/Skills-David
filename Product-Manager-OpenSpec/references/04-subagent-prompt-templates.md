@@ -43,8 +43,8 @@ Actúas como Subagente Planificador de Fase bajo la metodología OpenSpec.
 PROHIBICIÓN ESTRICTA: Tienes terminantemente prohibido modificar código fuente del proyecto o escribir bloques de código fuente dentro del documento Markdown del plan.
 
 1. LECTURA OBLIGATORIA:
-   - Reglas de arquitectura del plan: `.agents/skills/Product-Manager-OpenSpec/references/02-atomic-plan-architecture.md`
-   - Plantilla obligatoria de fase: `.agents/skills/Product-Manager-OpenSpec/resources/template-phase-spec.md`
+   - Reglas de arquitectura del plan: `<ruta-skill-openspec>/references/02-atomic-plan-architecture.md`
+   - Plantilla obligatoria de fase: `<ruta-skill-openspec>/resources/template-phase-spec.md`
    - Contratos globales inmutables del plan: `<ruta-plan>/01_Contratos_Globales.md`
    - Mapa de navegación del proyecto: `<ruta-skill-navegacion>`
 
