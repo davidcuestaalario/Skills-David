@@ -1,18 +1,26 @@
 ﻿param
 (
     [Parameter( Mandatory = $true )]
-    [string]$BacklogPath
+    [string]$BacklogPath,
+
+    [Parameter( Mandatory = $false )]
+    [switch]$AsJson
 )
 
 # --------------------------------------- #
-# -- Resolución de Ruta del Backlog    -- #
+# -- Resolución de Rutas               -- #
 # --------------------------------------- #
 
 $ErrorActionPreference = "Stop"
 
 if( Test-Path $BacklogPath -PathType Container )
 {
+    $PlanDir = $BacklogPath
     $BacklogPath = Join-Path $BacklogPath "00_Backlog_Maestro.md"
+}
+else
+{
+    $PlanDir = Split-Path -Parent $BacklogPath
 }
 
 if( -not ( Test-Path $BacklogPath ) )
@@ -21,11 +29,64 @@ if( -not ( Test-Path $BacklogPath ) )
     exit 1
 }
 
+# -------------------------------------------------------- #
+# -- 1. Indexar Rangos de Líneas (StartLine/EndLine)    -- #
+# -------------------------------------------------------- #
+
+$IndiceLineasTareas = @{}
+$FicherosFase = Get-ChildItem -Path $PlanDir -Filter "Fase_*.md" -File -ErrorAction SilentlyContinue
+
+foreach( $lFase in $FicherosFase )
+{
+    $lLineasFase = [System.IO.File]::ReadAllLines( $lFase.FullName , [System.Text.Encoding]::UTF8 )
+    $lInicios = New-Object System.Collections.Generic.List[PSCustomObject]
+
+    for( $idx = 0; $idx -lt $lLineasFase.Count; $idx++ )
+    {
+        $lLin = $lLineasFase[$idx]
+        if( $lLin -match '^##\s+Tarea\s+([A-Za-z0-9]+\.[A-Za-z0-9]+)\b(.*)$' )
+        {
+            $lCod = $Matches[1]
+            $lRestoCabecera = $Matches[2]
+            $lTier = "LOGICA"
+            if( $lRestoCabecera -match '(?i)\[TIER:\s*MEC[ÁA]NICA\]' ){ $lTier = "MECANICA"; }
+
+            $lInicios.Add( [PSCustomObject]@{
+                Id        = $lCod
+                StartLine = $idx + 1
+                Tier      = $lTier
+            } )
+        }
+    }
+
+    for( $k = 0; $k -lt $lInicios.Count; $k++ )
+    {
+        $lActual = $lInicios[$k]
+        $lEndLine = $lLineasFase.Count
+        if( $k -lt ( $lInicios.Count - 1 ) )
+        {
+            $lEndLine = $lInicios[$k + 1].StartLine - 1
+            while( $lEndLine -gt $lActual.StartLine -and ( $lLineasFase[$lEndLine - 1].Trim() -eq "" -or $lLineasFase[$lEndLine - 1].Trim() -eq "---" ) )
+            {
+                $lEndLine--
+            }
+        }
+
+        $IndiceLineasTareas[$lActual.Id] = [PSCustomObject]@{
+            PhaseFile = $lFase.Name
+            PhasePath = $lFase.FullName
+            StartLine = $lActual.StartLine
+            EndLine   = $lEndLine
+            Tier      = $lActual.Tier
+        }
+    }
+}
+
 # --------------------------------------- #
-# -- Análisis de Progreso y Lotes      -- #
+# -- 2. Análisis de Progreso y Lotes   -- #
 # --------------------------------------- #
 
-$Lineas = Get-Content -Path $BacklogPath -Encoding UTF8
+$Lineas = [System.IO.File]::ReadAllLines( $BacklogPath , [System.Text.Encoding]::UTF8 )
 $TotalTareas = 0
 $Completadas = 0
 
@@ -78,9 +139,36 @@ for( $i = 0; $i -lt $Lineas.Count; $i++ )
 
             if( $BloqueActual -eq $BloqueObjetivo -and $LoteActual -eq $LoteObjetivo -and $TareasDelLote.Count -lt 4 )
             {
+                $lTaskId = ""
+                if( $lTextoTarea -match 'Tarea\s+([A-Za-z0-9]+\.[A-Za-z0-9]+)\b' )
+                {
+                    $lTaskId = $Matches[1]
+                }
+
+                $lUbicacion = $null
+                if( $lTaskId -ne "" -and $IndiceLineasTareas.ContainsKey( $lTaskId ) )
+                {
+                    $lUbicacion = $IndiceLineasTareas[$lTaskId]
+                }
+
+                $lTierDetectado = "LOGICA"
+                if( $lTextoTarea -match '(?i)\[TIER:\s*MEC[ÁA]NICA\]' )
+                {
+                    $lTierDetectado = "MECANICA"
+                }
+                elseif( $null -ne $lUbicacion )
+                {
+                    $lTierDetectado = $lUbicacion.Tier
+                }
+
                 $TareaEnCurso = [PSCustomObject]@{
-                    Titulo   = $lTextoTarea
-                    Detalles = New-Object System.Collections.Generic.List[string]
+                    TaskId    = $lTaskId
+                    Titulo    = $lTextoTarea
+                    Tier      = $lTierDetectado
+                    PhaseFile = if( $null -ne $lUbicacion ){ $lUbicacion.PhaseFile } else { "" }
+                    StartLine = if( $null -ne $lUbicacion ){ $lUbicacion.StartLine } else { 0 }
+                    EndLine   = if( $null -ne $lUbicacion ){ $lUbicacion.EndLine } else { 0 }
+                    Detalles  = New-Object System.Collections.Generic.List[string]
                 }
                 $TareasDelLote.Add( $TareaEnCurso )
             }
@@ -106,7 +194,7 @@ for( $i = 0; $i -lt $Lineas.Count; $i++ )
 }
 
 # --------------------------------------- #
-# -- Salida Formateada                 -- #
+# -- 3. Salida JSON o Consola          -- #
 # --------------------------------------- #
 
 $Porcentaje = 0
@@ -115,8 +203,23 @@ if( $TotalTareas -gt 0 )
     $Porcentaje = [math]::Round( ( $Completadas / $TotalTareas ) * 100 , 1 )
 }
 
+if( $AsJson )
+{
+    $lPayload = [PSCustomObject]@{
+        completed       = $Completadas
+        total           = $TotalTareas
+        progressPct     = $Porcentaje
+        allDone         = ( -not $LoteObjetivoEncontrado )
+        activeBlock     = $BloqueObjetivo
+        activeBatch     = $LoteObjetivo
+        tasks           = $TareasDelLote
+    }
+    $lPayload | ConvertTo-Json -Depth 5
+    exit 0
+}
+
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " ESTADO DEL BACKLOG OPENSPEC (EJECUCIÓN POR LOTES)" -ForegroundColor Cyan
+Write-Host " ESTADO DEL BACKLOG OPENSPEC v2.0 (EJECUCIÓN POR LOTES)" -ForegroundColor Cyan
 Write-Host " Progreso: $Completadas / $TotalTareas tareas completadas ($Porcentaje%)" -ForegroundColor White
 Write-Host "==========================================================" -ForegroundColor Cyan
 
@@ -134,6 +237,10 @@ $Indice = 1
 foreach( $lItem in $TareasDelLote )
 {
     Write-Host "  [$Indice] $($lItem.Titulo)" -ForegroundColor Green
+    if( $lItem.PhaseFile -ne "" )
+    {
+        Write-Host "      - Lectura Quirúrgica: $($lItem.PhaseFile) (StartLine: $($lItem.StartLine), EndLine: $($lItem.EndLine)) | Tier: $($lItem.Tier)" -ForegroundColor Magenta
+    }
     foreach( $lDet in $lItem.Detalles )
     {
         Write-Host "      - $lDet" -ForegroundColor Gray

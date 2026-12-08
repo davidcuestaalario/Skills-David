@@ -1,51 +1,53 @@
 # Contratos Globales Inmutables — {{NOMBRE_DEL_PLAN}}
 
-> **Regla de Oro para Subagentes:** Los nombres de clases, métodos, propiedades JSON/DTO, rutas REST y props definidos en este documento son **inmutables**. Ningún subagente programador puede cambiar ni abreviar un nombre por su cuenta. Si detectas una incompatibilidad, detente y consulta al Product Manager.
+> **Regla de Oro para Subagentes:** Los nombres de módulos, clases, funciones, propiedades, tipos, rutas de API, tokens de estilo y props definidos en este documento son **100% inmutables**. Ningún subagente programador puede renombrar, abreviar ni alterar una firma por su cuenta. Si detectas una incompatibilidad insalvable, detente y emite `[OPENSPEC_STATUS: BLOCKED]`.
 
 ---
 
-## 1. Contratos de Modelos de Datos y DTOs (Backend)
+## 1. Contratos de Modelos de Datos, Tipos y Esquemas (DTOs / JSON / Entidades)
 
-### 1.1. `<NombreClaseDTO>` (`<paquete.exacto.dto>`)
-- **Propósito:** <Qué representa este objeto de transferencia>.
-- **Anotaciones requeridas:** `<Ej. @Data, @Builder, @NoArgsConstructor, @AllArgsConstructor>`
+### 1.1. `<NombreEstructuraODTO>` (`<ruta.o.modulo.exacto>`)
+- **Propósito:** <Qué representa esta estructura de datos>.
+- **Decoradores / Metadatos requeridos:** `<Según el stack del proyecto, o N/A>`
 - **Propiedades exactas:**
-  | Nombre del Campo | Tipo Exacto | Restricciones / Escala / Valor por Defecto |
+  | Nombre del Campo | Tipo Exacto | Restricciones / Nulabilidad / Valor por Defecto |
   | :--- | :--- | :--- |
-  | `<nombreCampo1>` | `<String / BigDecimal / List<...>>` | `<Ej. Escala 2, RoundingMode.HALF_UP>` |
-  | `<nombreCampo2>` | `<Integer / LocalDate>` | `<Ej. Puede ser null si no hay filtro>` |
+  | `<nombreCampo1>` | `<TipoExacto1>` | `<Ej. Obligatorio, precisión decimal o valor inicial>` |
+  | `<nombreCampo2>` | `<TipoExacto2>` | `<Ej. Opcional / null cuando no aplica filtro>` |
 
 ---
 
-## 2. Contratos de Firmas de Repositorios y Servicios (Backend)
+## 2. Contratos de Firmas de Módulos, Repositorios y Servicios + Radio de Impacto
 
-### 2.1. `<NombreClaseService>` (`<paquete.exacto.service>`)
-- **Método:** `<nombreMetodoExacto>`
-  - **Parámetros de Entrada:** `(<Tipo1> pParametro1, <Tipo2> pParametro2)`
+### 2.1. `<NombreServicioOModulo>` (`<ruta.o.modulo.exacto>`)
+- **Función / Método:** `<nombreExacto>`
+  - **Parámetros de Entrada:** `(<param1>: <Tipo1>, <param2>: <Tipo2>)`
   - **Tipo de Retorno:** `<TipoRetornoExacto>`
-  - **Excepciones / Casos Límite:** `<Ej. Lanza IllegalArgumentException si la suma supera 100.00>`
+  - **Sobrecarga / Retrocompatibilidad:** `<Indicar si se mantiene firma anterior delegando en la nueva>`
+  - **Excepciones / Casos Límite:** `<Comportamiento exacto ante nulos, vacíos o errores de validación>`
+  - **Consumidores y Mocks Afectados (*Blast Radius*):** `<Lista de clases o tests legados que invocan/mockean este método>`
 
 ---
 
-## 3. Contratos de Endpoints REST (Comunicación Back $\leftrightarrow$ Front)
+## 3. Contratos de Integración (Endpoints HTTP / Eventos / CLI / IPC)
 
-| Controlador | Método HTTP y Ruta Exacta | Parámetros (`Query` / `Path` / `Body`) | Respuesta HTTP y Tipo Retorno |
+| Módulo / Controlador | Verbo y Ruta / Canal Exacto | Entrada (`Query` / `Path` / `Body`) | Respuesta Exitosa y Errores |
 | :--- | :--- | :--- | :--- |
-| `<NombreController>` | `<GET / POST / PUT> /api/...` | `Query: pAnioInicio (Integer, opc)` | `200 OK -> ResumenDTO` |
+| `<NombreControlador>` | `<GET / POST / PUT / DELETE> /ruta/...` | `<Parámetros y tipos exactos>` | `<200 OK -> TipoDTO / 400 Bad Request>` |
 
 ---
 
-## 4. Contratos de Frontend (Custom Hooks, Contextos y Props de Componentes)
+## 4. Contratos de Interfaz, Estado y Estilos (Hooks, Stores, Tokens y Props)
 
-### 4.1. Hook `<useNombreHook>` (`<ruta/exacta/useNombreHook.js>`)
-- **Parámetros que recibe:** `(<pParam1>)`
-- **Objeto exacto que retorna:**
-  - `datos`: `<Array / Object — estructura esperada>`
+### 4.1. Hook / Store / Contexto `<nombreHookOStore>` (`<ruta/exacta/archivo.ext>`)
+- **Parámetros de entrada:** `(<param1>)`
+- **Estructura exacta expuesta:**
+  - `datos`: `<Tipo / forma exacta>`
   - `loading`: `boolean`
   - `error`: `string | null`
-  - `<handleAccion>`: `function(pArg1) -> Promise<void>`
+  - `<accion>`: `function(<args>) -> Promise<TipoRetorno>`
 
-### 4.2. Componente `<NombreComponente>` (`<ruta/exacta/NombreComponente.jsx>`)
-- **Props exactas que recibe:**
-  - `<prop1>`: `<tipo y propósito>`
-  - `<prop2>`: `<callback y argumentos que envía>`
+### 4.2. Componente / Vista `<NombreComponente>` (`<ruta/exacta/NombreComponente.ext>`)
+- **Props exactas aceptadas:**
+  - `<prop1>`: `<tipo, obligatoriedad y propósito>`
+  - `<onEvento>`: `<firma exacta del callback>`

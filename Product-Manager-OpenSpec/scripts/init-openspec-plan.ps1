@@ -11,10 +11,11 @@
 )
 
 # ------------------------- #
-# -- Rutas y Directorios -- #
+# -- Rutas y Codificación -- #
 # ------------------------- #
 
 $ErrorActionPreference = "Stop"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding( $false )
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ResourcesDir = Join-Path ( Split-Path -Parent $ScriptDir ) "resources"
 
@@ -33,7 +34,7 @@ function Copy-OpenSpecTemplate
     [string]$pTemplateFile,
     [string]$pDestFile,
     [string]$pPhaseNum = "1",
-    [string]$pPhaseName = "Pendiente"
+    [string]$pPhaseName = "Fase 1"
 )
 {
     $lTemplatePath = Join-Path $ResourcesDir $pTemplateFile
@@ -45,12 +46,12 @@ function Copy-OpenSpecTemplate
         return
     }
 
-    $lContent = Get-Content -Path $lTemplatePath -Raw -Encoding UTF8
+    $lContent = [System.IO.File]::ReadAllText( $lTemplatePath , [System.Text.Encoding]::UTF8 )
     $lContent = $lContent.Replace( "{{NOMBRE_DEL_PLAN}}" , $PlanName )
     $lContent = $lContent.Replace( "{{NUMERO_FASE}}" , $pPhaseNum )
     $lContent = $lContent.Replace( "{{NOMBRE_FASE}}" , $pPhaseName )
 
-    Set-Content -Path $lDestPath -Value $lContent -Encoding UTF8
+    [System.IO.File]::WriteAllText( $lDestPath , $lContent , $Utf8NoBom )
     Write-Host "[CREADO] $pDestFile" -ForegroundColor Cyan
 }
 
@@ -68,4 +69,4 @@ for( $i = 1; $i -le $NumPhases; $i++ )
     Copy-OpenSpecTemplate -pTemplateFile "template-phase-spec.md" -pDestFile $lPhaseFileName -pPhaseNum "$i" -pPhaseName "Fase $i"
 }
 
-Write-Host "`n[COMPLETADO] Estructura OpenSpec inicializada correctamente para '$PlanName'." -ForegroundColor Green
+Write-Host "`n[COMPLETADO] Estructura OpenSpec inicializada correctamente en UTF-8 sin BOM para '$PlanName'." -ForegroundColor Green

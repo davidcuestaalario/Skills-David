@@ -1,87 +1,89 @@
-# Etapas 3 y 4: Ejecución por Lotes Paralelos, Salida Estandarizada y Verificación Única Final
+# Etapas 3 y 4: Aprobación, Orquestación por Lotes (`invoke_subagent` / `run_workflow`) y Modelo Post-Informe de Dos Vías
 
-> **Objetivo de estas etapas:** Solicitar el visto bueno del humano tras presentar `Humans.md`, ejecutar los subagentes programadores en **Lotes Paralelos Seguros (2 a 4 tareas a la vez)** sin compilaciones intermedias, y realizar **una única compilación y ejecución de tests al final**, generando un informe de fallos (`99_Informe_Fallos_Y_Pendientes.md`) sin entrar jamás en bucles de corrección.
-
----
-
-## 1. Etapa 3: Pausa Obligatoria y Aprobación del Humano
-
-Una vez que [validate-openspec-plan.ps1](../scripts/validate-openspec-plan.ps1) devuelve `0 errores`:
-
-1. **Detén cualquier acción de ejecución.**
-2. **Presenta el resumen al Humano Decisor:**
-   * Enlaza al fichero `Humans.md` y a `00_Backlog_Maestro.md`.
-   * Resume en 3-5 puntos las decisiones clave, el número de Lotes Paralelos planificados y solicita permiso explícito para iniciar la ejecución.
+> **Objetivo de estas etapas:** Obtener la validación del humano sobre `Humans.md`, ejecutar los lotes paralelos de implementación y escritura de tests a máxima velocidad sin contaminar el contexto del Manager ni compilar a medias, ejecutar una única verificación global al final y aplicar el protocolo `Zero-Auto-Fix` con decisión humana de Dos Vías si aparecen fallos.
 
 ---
 
-## 2. Etapa 4A y 4B: Bucle de Ejecución por Lotes Paralelos (Sin Compilaciones Intermedias)
+## 1. Etapa 3: Pausa Obligatoria y Acuerdo de Ejecución con el Humano
 
-Cuando el humano autoriza la ejecución:
+Cuando [validate-openspec-plan.ps1](../scripts/validate-openspec-plan.ps1) reporta `0 errores`:
 
-### Paso 1: Obtener el Siguiente Lote Paralelo
-Ejecuta el script [get-next-atomic-task.ps1](../scripts/get-next-atomic-task.ps1) sobre `00_Backlog_Maestro.md`:
-* El script mostrará el porcentaje de avance y devolverá **todas las tareas pendientes (`- [ ]`) que forman el siguiente Lote Paralelo** (entre 1 y 4 tareas independientes).
-
-### Paso 2: Lanzar los Subagentes del Lote en Paralelo
-En un **mismo turno**, realiza una llamada a `invoke_subagent` (`TypeName: "self"`) por cada tarea del lote activo (máximo 4 subagentes simultáneos) usando la plantilla correspondiente de [04-subagent-prompt-templates.md](./04-subagent-prompt-templates.md):
-* **En el Bloque 1 (Lotes de Implementación):** Usa la **Plantilla 3 (Subagente Programador de Producción)**.
-* **En el Bloque 2 (Lotes de Escritura de Tests):** Usa la **Plantilla 4 (Subagente Programador de Tests Unitarios — Solo Escritura)**.
-
-> **Regla Crítica Anti-Bloqueo durante los Bloques 1 y 2:**
-> * Los subagentes programadores tienen **prohibido ejecutar compilaciones (`mvnw`, `npm run build`) o tests (`mvnw test`)**. Solo leen los ficheros indicados, escriben/editan sus $\le 2$ ficheros asignados y terminan inmediatamente su turno.
-> * Los subagentes programadores tienen **prohibido editar `00_Backlog_Maestro.md` o `Fase_X.md`** (evitando colisiones de edición cuando corren 3 o 4 en paralelo).
-> * Tras lanzar los subagentes del lote, **no llames a más herramientas**: detén tu turno y espera a que el sistema te entregue las respuestas finales de los subagentes.
-
-### Paso 3: Recepción de la Salida Estandarizada (`[OPENSPEC_STATUS]`) y Cierre del Lote
-Todo subagente tiene la obligación de cerrar su respuesta final con el bloque:
-```text
-[OPENSPEC_STATUS: COMPLETED]
-TAREA: Tarea X.Y
-FICHEROS_MODIFICADOS: <rutas>
-RESUMEN: <1 línea>
-```
-(o `[OPENSPEC_STATUS: BLOCKED]` si tuvo una duda bloqueante).
-
-* Cuando recibas los mensajes `[OPENSPEC_STATUS: COMPLETED]` de las tareas del lote:
-  1. **Tú (el Manager)** marcas con `[x]` todas las tareas completadas de ese lote en `00_Backlog_Maestro.md` (y en el fichero `Fase_X.md` correspondiente) en una sola operación limpia.
-  2. Ejecutas de nuevo `get-next-atomic-task.ps1` y lanzas el siguiente Lote Paralelo.
+1. **Detén cualquier acción de codificación.**
+2. **Presenta el resumen ejecutivo al Humano Decisor:**
+   * Enlaza a `Humans.md` y `00_Backlog_Maestro.md`.
+   * Resume brevemente los principales obstáculos resueltos y el volumen del plan (`N` tareas repartidas en `L` lotes paralelos).
+   * Propón el **Modo de Orquestación óptimo** según el tamaño del plan para que el humano lo confirme al dar luz verde:
+     * **Planes pequeños/medianos ($\le 12$ tareas / $\le 4$ lotes):** Ejecución supervisada lote a lote con `invoke_subagent`.
+     * **Planes grandes ($> 12$ tareas / $\ge 5$ lotes):** Orquestación automatizada por bloques mediante `run_workflow` (un script Python ejecuta en cadena `pipeline` los lotes y en `parallel` las tareas de cada lote, devolviendo resultados validados por JSON Schema sin consumir decenas de turnos del Manager).
+     * **Uso opcional de modelo rápido (`flash`)** para las tareas etiquetadas como `[TIER: MECÁNICA]` (manteniendo `inherit` en las tareas `[TIER: LÓGICA]`).
+3. **Espera autorización explícita antes de pasar a la Etapa 4.**
 
 ---
 
-## 3. Protocolo de Escalado si un Subagente Devuelve `[OPENSPEC_STATUS: BLOCKED]`
+## 2. Etapa 4A y 4B: Ejecución de Lotes Paralelos (Implementación $\rightarrow$ Escritura de Tests)
 
-Si un subagente devuelve `[OPENSPEC_STATUS: BLOCKED]` porque encontró una contradicción al escribir su archivo:
-1. **Duda de Contexto del Plan:** Si la respuesta ya está en `01_Contratos_Globales.md` o en otra fase, respóndele tú directamente con `send_message` sin molestar al humano.
-2. **Violación de Scope Lock:** Si necesita tocar un fichero adicional no previsto, evalúa si autorizárselo tras terminar el lote actual.
-3. **Duda de Diseño Nueva:** Pausa la ejecución, pregunta al Humano Decisor, actualiza el plan y reanuda.
+### Modo A: Ejecución Lote a Lote con `invoke_subagent`
+
+1. **Obtener el Siguiente Lote con Rango Exacto de Líneas:**
+   * Ejecuta [get-next-atomic-task.ps1](../scripts/get-next-atomic-task.ps1) sobre `00_Backlog_Maestro.md`.
+   * El script devuelve las `1..4` tareas del lote activo junto con el archivo `Fase_X.md` y las líneas exactas **`StartLine` y `EndLine`** donde empieza y termina cada tarea, para que cada subagente lea únicamente sus ~30 líneas sin cargar el resto de la fase.
+2. **Lanzar los Subagentes del Lote Simultáneamente:**
+   * En un mismo turno, invoca `invoke_subagent` por cada tarea del lote (Plantilla 3 para Producción en el Bloque 1; Plantilla 4 para Escritura de Tests en el Bloque 2) y **detén tu turno sin llamar a más herramientas** hasta recibir sus mensajes finales.
+   * Selecciona `Model: "inherit"` por defecto (o `"flash"` en tareas `[TIER: MECÁNICA]` únicamente si el humano lo autorizó en la Etapa 3).
+3. **Verificar `[OPENSPEC_STATUS]` y Cerrar el Lote Instantáneamente:**
+   * Si todos devuelven `[OPENSPEC_STATUS: COMPLETED]`, ejecuta [complete-openspec-batch.ps1](../scripts/complete-openspec-batch.ps1) (ej. `-Tasks "2.9,2.10,3.1,3.2"` o `-CompleteCurrentBatch`) para marcar `[x]` en `00_Backlog_Maestro.md` en un solo comando sin editar múltiples archivos a mano.
+   * Si alguno devuelve `[OPENSPEC_STATUS: BLOCKED]`, aplica la sección 3 de este documento.
+
+### Modo B: Ejecución Automatizada de Bloques con `run_workflow` (Recomendado en Planes Grandes)
+
+Cuando el plan tiene muchos lotes y conviene ahorrar turnos y contexto del Manager:
+1. Lee la skill nativa `run-workflow` si aún no la has cargado en la sesión, y toma como base la **Plantilla 6** de [04-subagent-prompt-templates.md](./04-subagent-prompt-templates.md).
+2. Guarda un script temporal `execute_batches.py` en el directorio `scratch/` de la conversación que defina la lista ordenada de lotes pendientes (con sus rutas, `StartLine`–`EndLine` obtenidas del plan y prompts) y utilice:
+   * `pipeline(batches, run_batch)` para avanzar estrictamente lote tras lote (`Lote 1 -> Lote 2 -> ...`).
+   * `parallel(batch["tasks"], run_task)` dentro de cada lote para ejecutar sus 2–4 agentes concurrentemente con un **JSON Schema obligatorio** (`{"type": "object", "properties": {"status": {"enum": ["COMPLETED", "BLOCKED"]}, "task_id": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}, "summary": {"type": "string"}}, "required": ["status", "task_id", "files", "summary"]}`).
+3. Si algún agente devuelve `status == "BLOCKED"`, el script detiene inmediatamente los lotes siguientes e imprime los lotes completados y el detalle del bloqueo.
+4. Al terminar el workflow, el Manager marca los lotes completados con `complete-openspec-batch.ps1` manteniendo su contexto completamente limpio.
+
+### Protocolo de Reanudación Idempotente (*Crash Recovery*)
+Si la sesión o el servidor se reinician a mitad de un lote paralelo (algunos subagentes escribieron en disco pero `00_Backlog_Maestro.md` sigue en `[ ]`):
+* Antes de relanzar las tareas `[ ]` del lote interrumpido, todos los prompts de subagentes exigen **leer primero el estado actual en disco** de sus ficheros en ámbito: si los cambios del contrato ya están íntegramente aplicados en un fichero, el subagente no duplica código y reporta `COMPLETED`; si están a medias o ausentes, los completa limpiamente respetando cualquier código previo.
 
 ---
 
-## 4. Etapa 4C: Compilación y Ejecución Única Final de Tests (`Zero-Fix Policy`)
+## 3. Escalado de Bloqueos durante la Codificación (`[OPENSPEC_STATUS: BLOCKED]`)
 
-Una vez completados el **100% de los Lotes de Implementación (Bloque 1)**, el **100% de los Lotes de Escritura de Tests (Bloque 2)** y la tarea de **Cierre Documental de Skills**:
+1. **Duda de Contexto ya resuelta en el Plan:** El Manager consulta `01_Contratos_Globales.md` o la fase correspondiente y responde directamente al subagente (`send_message`) sin interrumpir al humano.
+2. **Necesidad de tocar un fichero fuera de Scope Lock:** El Manager espera a que terminen los demás subagentes del lote paralelo actual (para garantizar cero colisión), actualiza el ámbito en el plan si procede y autoriza la edición.
+3. **Duda de Diseño o Requisito no previsto:** El Manager pausa el avance, consulta al Humano Decisor, actualiza `01_Contratos_Globales.md` / `Fase_X.md` y reanuda.
 
-```mermaid
-flowchart TD
-    A["100% de Tareas de Código y Escritura de Tests Marcadas con [x]"] --> B["El Manager ejecuta la Verificación Global Única (Build Frontend + Tests Backend)"]
-    B --> C{"¿Compilación y Tests al 100% en Verde?"}
-    C -- "SÍ (0 errores, 0 fallos)" --> D["Marcar Verificación Final [x] y Notificar Éxito Total al Humano"]
-    C -- "NO (Falla compilación o fallan tests)" --> E["REGLA ZERO-FIX: PROHIBIDO TOCAR CÓDIGO O ENTRAR EN BUCLE"]
-    E --> F["El Manager redacta 99_Informe_Fallos_Y_Pendientes.md con referencias exactas"]
-    F --> G["Detener ejecución y presentar el informe al Humano para futura planificación"]
-```
+---
 
-### Reglas Inquebrantables de la Etapa 4C:
-1. **Ejecución Única al Final:** El Manager ejecuta una sola vez el comando de validación de Frontend (ej. `npm --prefix .\frontend-finanzas run build`) y el comando de batería de tests de Backend (ej. `.\test-backend.ps1`).
-2. **Prohibición Absoluta de Parchear en Caliente (`No-Fix Policy`):**
-   * Si algún test unitario falla o hay un error de compilación, **TIENES ESTRICTAMENTE PROHIBIDO intentar editar el código fuente o los tests para arreglarlo**, y **PROHIBIDO lanzar subagentes para corregirlo**.
-   * Esto evita al 100% que los agentes entren en bucles infinitos o rompan contratos tratando de arreglar un test a ciegas.
-3. **Generación de `99_Informe_Fallos_Y_Pendientes.md`:**
-   * Si hubo cualquier fallo, crea inmediatamente el documento `<ruta-plan>/99_Informe_Fallos_Y_Pendientes.md` usando la plantilla [template-error-report.md](../resources/template-error-report.md).
-   * Este documento debe ser **breve, directo y técnico**, especificando para cada fallo:
-     * **ID y Tarea Relacionada:** Qué tarea (`Tarea X.Y`) creó o modificó la pieza.
-     * **Localización Exacta:** Ruta del fichero y línea exacta del error (`ruta/Archivo.java#L45`).
-     * **Comando de Reproducción Aislada:** Comando exacto para reproducir solo ese fallo (ej. `mvnw test -Dtest=ClaseTest#nombreMetodo`).
-     * **Mensaje de Error y Diagnóstico Preliminar:** Qué esperaba el test/compilador, qué recibió y cuál es la causa probable en 1-2 líneas para que el humano la evalúe antes del siguiente plan.
-4. **Notificación Final al Humano:** Entrega el enlace a `99_Informe_Fallos_Y_Pendientes.md` al programador humano y da por concluida la ejecución del plan actual.
+## 4. Etapa 4C y 4D: Verificación Global Única (`Zero-Auto-Fix`) y Modelo de Dos Vías
+
+Completados el **Bloque 1 (Producción)**, el **Bloque 2 (Escritura de Tests)** y la tarea de **Cierre Documental de Skills**:
+
+### Paso 4C.1: Ejecución Única de Compilación y Suite de Tests (Con Detección de Bloqueos de Sandbox)
+1. Ejecuta una única vez los comandos globales declarados en `00_Backlog_Maestro.md` (build/compilación y batería de tests), configurando `NotificationTimeoutSeconds` para detectar bloqueos.
+2. **Distinción Crítica entre Fallo de Entorno/Sandbox vs. Fallo de Código:**
+   * Si un comando falla o se congela por **restricciones del sandbox del sistema operativo** (ej. `Access Denied` en *Named Pipes* `\\.\pipe\...` de Java/Mockito/ByteBuddy en Windows, errores `EPERM` de procesos hijos o bloqueo de sockets locales), **eso NO es un fallo del código**. Reintenta inmediatamente ese comando de verificación con `BypassSandbox: true`.
+3. **Si todo compila y el 100% de los tests pasan en VERDE:** Marca con `[x]` la tarea final en `00_Backlog_Maestro.md` y notifica el éxito total al humano.
+
+### Paso 4C.2: Política `Zero-Auto-Fix` si hay Fallos Reales de Compilación o Tests
+Si tras ejecutarse limpiamente el runner aparece **cualquier error de compilación o test fallido**:
+1. **PROHIBICIÓN ABSOLUTA DE AUTO-PARCHEAR:** Tienes terminantemente prohibido editar ficheros de código o de test por iniciativa propia o lanzar subagentes para "probar a arreglarlo". Cero bucles de ensayo y error.
+2. **Genera `<ruta-plan>/99_Informe_Fallos_Y_Pendientes.md`** usando [template-error-report.md](../resources/template-error-report.md):
+   * Documenta cada fallo de forma breve y quirúrgica: Tarea relacionada, fichero y línea exacta, comando aislado para reproducirlo, error exacto y diagnóstico de causa raíz en 1–2 líneas.
+   * **Clasifica la Vía Recomendada** al final del informe evaluando honestamente el riesgo:
+     * **Vía A (`MICRO-PARCHE QUIRÚRGICO`):** Solo si son pocos fallos simples, mecánicos y 100% aislados (ej. un import olvidado, un mock de test legado al que le falta un parámetro `null`, una errata de nombre) cuya corrección **no altera contratos ni puede provocar otros errores en cascada**.
+     * **Vía B (`REPLANIFICACIÓN EN NUEVO PLAN`):** Si el fallo implica errores de lógica de negocio, desajustes arquitectónicos entre capas, rediseño de contratos o riesgo de provocar nuevos fallos al tocarlo.
+3. **Detente y presenta `99_Informe_Fallos_Y_Pendientes.md` al Humano Decisor.**
+
+### Paso 4D: Resolución Post-Informe bajo Decisión del Humano (Modelo de Dos Vías)
+Según lo que ordene el humano tras leer `99_Informe_Fallos_Y_Pendientes.md`:
+* **Si el Humano autoriza la Vía A (Micro-Parche Quirúrgico):**
+  1. Lanza **un único lote quirúrgico acotado exclusivamente** a los ficheros listados en los fallos autorizados del informe 99.
+  2. Vuelve a ejecutar la verificación global única.
+  3. Actualiza el estado en `99_Informe_Fallos_Y_Pendientes.md` a `RESUELTO BAJO AUTORIZACIÓN HUMANA` (o si apareciera cualquier complicación inesperada, detente de inmediato sin iterar en bucle y pasa a la Vía B).
+* **Si el Humano elige la Vía B (Replanificación):**
+  1. Da por cerrado formalmente el plan actual conservando `99_Informe_Fallos_Y_Pendientes.md` como registro histórico.
+  2. Cuando el humano solicite abrir el `Plan_XX+1`, toma `99_Informe_Fallos_Y_Pendientes.md` como documento de entrada principal de la Etapa 1.

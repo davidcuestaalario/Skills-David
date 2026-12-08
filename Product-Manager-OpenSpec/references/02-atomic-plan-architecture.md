@@ -1,78 +1,82 @@
-# Etapa 2: Arquitectura del Plan Atómico, Lotes Paralelos y `Humans.md`
+# Etapa 2: Arquitectura del Plan Atómico, Contratos, Lotes Paralelos y `Humans.md`
 
-> **Objetivo de esta etapa:** Transformar las decisiones del humano y los hallazgos de los subagentes exploradores en una **subcarpeta de plan modular y determinista**, organizando las tareas en **Lotes Paralelos Seguros (2 a 4 tareas por lote)** y separando estrictamente **1º toda la Implementación de Código**, **2º toda la Escritura de Tests Unitarios** y **3º la Compilación/Verificación Única Final**.
+> **Objetivo de esta etapa:** Transformar las decisiones del humano y los informes de exploración en una **subcarpeta de plan modular, agnóstica y 100% determinista**, organizando las tareas en **Lotes Paralelos Seguros (1 a 4 tareas sin colisión de archivos)** y separando estrictamente **1º Implementación de Producción**, **2º Escritura de Tests Unitarios** y **3º Verificación Global Única**.
 
 ---
 
 ## 1. Estructura Obligatoria de la Subcarpeta del Plan
 
-Cada plan debe residir en su propia subcarpeta dentro del directorio de planificación del proyecto (ej. `<carpeta-planning>/Plan_XX_<NombreCorto>/`):
+Cada plan reside en su propia subcarpeta dentro del directorio de planificación del proyecto (ej. `<carpeta-planning>/Plan_XX_<NombreCorto>/`), inicializada con [init-openspec-plan.ps1](../scripts/init-openspec-plan.ps1):
 
 ```text
 <carpeta-planning>/Plan_XX_<NombreCorto>/
-├── Humans.md                       # EXCLUSIVO PARA EL HUMANO (Obstáculos, soluciones y resumen ejecutivo)
-├── 00_Backlog_Maestro.md           # Checklist global organizado en LOTES PARALELOS (Implementación -> Tests -> Verificación Final)
-├── 01_Contratos_Globales.md        # Firmas de métodos, estructuras de DTOs/JSON, rutas REST y Props React
-├── Fase_1_<NombreFase>.md          # Especificación atómica detallada de la Fase 1
-├── Fase_2_<NombreFase>.md          # Especificación atómica detallada de la Fase 2
+├── Humans.md                          # EXCLUSIVO PARA EL HUMANO (Obstáculos, decisiones, volumen y propuesta de ejecución)
+├── 00_Backlog_Maestro.md              # ÚNICA FUENTE DE ESTADO ([ ] / [x]) organizada en LOTES PARALELOS (Bloques 1, 2 y 3)
+├── 01_Contratos_Globales.md           # Firmas exactas, esquemas de datos/DTOs, endpoints/eventos y contratos UI/Estado
+├── Fase_1_<NombreFase>.md             # Especificación atómica INMUTABLE de la Fase 1
+├── Fase_2_<NombreFase>.md             # Especificación atómica INMUTABLE de la Fase 2
 ├── ...
-└── 99_Informe_Fallos_Y_Pendientes.md  # (Se genera SOLO al final de la Etapa 4C si algún test o compilación falla)
+└── 99_Informe_Fallos_Y_Pendientes.md  # (Generado SOLO en la Etapa 4C si algún build o test falla)
 ```
 
 ---
 
 ## 2. Diseño "Contract-First" (`01_Contratos_Globales.md`)
 
-Como los subagentes programadores **no compilan ni corren tests durante sus tareas individuales** y muchos trabajan en **lotes paralelos**, el documento `01_Contratos_Globales.md` es la **piedra angular** que garantiza que todas las piezas encajen al final:
-1. **Esquemas de Datos / DTOs / JSON:** Nombre exacto de la clase/objeto y lista de sus propiedades con su nombre exacto y tipo de dato.
-2. **Firmas de Métodos Públicos de Negocio:** Nombre de la clase, nombre exacto del método, parámetros con su nombre y tipo, constructores de compatibilidad y tipo de retorno.
-3. **Contratos de Endpoints REST:** Método HTTP, ruta exacta, parámetros (`@PathVariable`, `@RequestParam`, `@RequestBody`) y DTO de respuesta.
-4. **Contratos de Frontend (Hooks, Contextos y Props):** Qué propiedades devuelve cada Custom Hook y qué `props` exactas recibe cada componente visual.
+Como los subagentes programadores trabajan en paralelo y **no compilan entre tareas**, `01_Contratos_Globales.md` es la ley suprema que garantiza que Backend, Frontend y Tests encajen a la primera sin escribir código fuente:
+
+1. **Modelos de Datos, Entidades, Tipos o Esquemas JSON/DTO:** Nombre exacto de cada estructura y tabla con el nombre exacto de cada propiedad, tipo de dato, nulabilidad, precisión/escala y valor por defecto.
+2. **Firmas Exactas de Interfaces, Repositorios, Servicios o Módulos:** Nombre del módulo/clase, nombre exacto de cada función/método público, parámetros ordenados con sus tipos, constructores o sobrecargas de retrocompatibilidad (para minimizar roturas en consumidores legados) y tipo de retorno.
+3. **Contratos de Integración (Endpoints REST / GraphQL / RPC / CLI / Eventos):** Verbo/canal, ruta exacta, parámetros de entrada, payload y estructura de respuesta con códigos de estado.
+4. **Contratos de Interfaz y Estado (Hooks, Stores, Contextos, Tokens CSS y Props):** Variables semánticas, propiedades exactas expuestas por cada hook/store y `props` exactas aceptadas por cada componente visual.
 
 ---
 
 ## 3. Reglas de Descomposición Atómica y Planificación por Lotes (`Execution Batches`)
 
-### Regla 3.1: Separación Cronológica en 3 Grandes Bloques en `00_Backlog_Maestro.md`
-Para evitar que un subagente intente ejecutar un test cuando aún faltan piezas o entre en un bucle infinito intentando arreglar un test fallido, el Backlog Maestro (`00_Backlog_Maestro.md`) debe ordenar la ejecución en **3 bloques secuenciales**:
+### Regla 3.1: Fuente Única de Estado (`00_Backlog_Maestro.md`) y Fases Inmutables
+* **No dupliques casillas `- [ ]` dentro de `Fase_X_<Nombre>.md`.** Los ficheros `Fase_X_<Nombre>.md` son manuales técnicos **inmutables** de solo lectura durante la Etapa 4.
+* Todo el seguimiento de progreso `[ ]` $\rightarrow$ `[x]` vive exclusivamente en `00_Backlog_Maestro.md`. Esto evita tener que editar múltiples ficheros al cerrar un lote paralelo transversal.
 
-1. **BLOQUE 1 — Lotes de Implementación (Código de Producción, Estilos y Ficheros de Datos):**
-   * Incluye todas las tareas de creación/modificación de Modelos, DTOs, Repositorios, Servicios, Controladores, Hooks, Componentes, CSS y JSONs de datos de todas las fases.
-   * **Prohibido compilar o lanzar tests entre estas tareas.** Los subagentes solo escriben el código siguiendo `01_Contratos_Globales.md`.
-2. **BLOQUE 2 — Lotes de Escritura de Tests Unitarios (`*Test.java` / `*.test.js`):**
-   * Una vez terminadas **todas** las tareas de producción del Bloque 1, se agrupan aquí todas las tareas de creación/actualización de clases de Test Unitario.
-   * **Prohibido ejecutar `mvnw test` dentro del subagente programador de la tarea.** El subagente lee la clase de producción ya terminada y la especificación de la tarea de test, escribe el código de `ClaseTest.java` y cierra su tarea inmediatamente.
-3. **BLOQUE 3 — Cierre Documental y Verificación Global Única (Sin Parches en Caliente):**
-   * Actualización de las skills de navegación/dominio del proyecto.
-   * **Ejecución única de compilación y batería completa de tests** realizada al final por el Manager. Si algo falla, **no se corrige código**: se documenta en `99_Informe_Fallos_Y_Pendientes.md`.
+### Regla 3.2: Separación Cronológica en 3 Grandes Bloques en `00_Backlog_Maestro.md`
+1. **BLOQUE 1 — Lotes Paralelos de Implementación (Código de Producción, Estilos y Datos):**
+   * Incluye todas las tareas de creación o modificación de modelos, tipos, repositorios, servicios, controladores, utilidades, hooks, vistas, componentes, estilos y ficheros semilla de todas las fases.
+   * **Prohibido compilar o correr tests aquí.**
+2. **BLOQUE 2 — Lotes Paralelos de Escritura de Tests Unitarios (`*Test.*` / `*.test.*` / `test_*.*`):**
+   * Se ubica **después** de que el 100% del código de producción del Bloque 1 esté escrito.
+   * Incluye tanto los tests de las piezas nuevas como **todos los tests legados identificados en el *Blast Radius*** cuyos mocks o llamadas deban adaptarse a las nuevas firmas.
+   * **Solo escritura:** Los subagentes leen la clase de producción ya terminada, codifican el fichero de test y finalizan su turno sin ejecutar el runner de tests.
+3. **BLOQUE 3 — Cierre Documental y Verificación Global Única (`Zero-Auto-Fix`):**
+   * Tarea de actualización de las skills locales del proyecto (ej. `project-navigation`).
+   * Tarea final ejecutada por el Manager: compilación global + batería completa de tests una única vez.
 
-### Regla 3.2: Agrupación en Lotes Paralelos Seguros (`2 a 4 tareas por Lote`)
-Durante la fase de planificación, debes identificar qué tareas pueden ejecutarse **al mismo tiempo** y agruparlas en `00_Backlog_Maestro.md` bajo cabeceras `#### Lote N (Paralelo — X tareas)`:
-* **Tamaño del Lote:** Entre **1 y 4 tareas como máximo por lote** (nunca más de 4 a la vez para no saturar al Manager ni llenar el contexto).
-* **Condición de Independencia Total dentro de un mismo Lote:**
-  1. Dos tareas del mismo lote **JAMÁS pueden compartir ningún fichero en su ámbito de escritura (`[CREAR]` / `[MODIFICAR]`)**.
-  2. Ninguna tarea del `Lote N` puede depender de un fichero que se esté creando/modificando en ese mismo `Lote N` (solo puede depender de tareas de lotes anteriores `Lote 1 .. Lote N-1`).
-  * *Ejemplo de Lote Paralelo Ideal:*
-    * `Lote 1 (Modelos y DTOs base):` Tarea 2.1 (`Subcategoria.java`, `SubcategoriaDTO.java`) + Tarea 3.1 (`CotizacionHistorica.java`, `CotizacionHistoricaRepository.java`) + Tarea 5.1 (`SaldoCuentaDTO.java`, `ResumenTesoreriaDTO.java`) + Tarea 5.4 (`ComposicionSunburstDTO.java`, `EvolucionCarteraDTO.java`). ¡Las 4 tocan ficheros 100% disjuntos y no dependen entre sí!
+### Regla 3.3: Agrupación Matemática en Lotes Paralelos Seguros (`1 a 4 tareas por Lote`)
+En `00_Backlog_Maestro.md`, agrupa las tareas bajo cabeceras `#### Lote N (Paralelo — X tareas)`:
+* **Tamaño del Lote:** Máximo **4 tareas simultáneas por lote** para no saturar al Manager ni fragmentar la supervisión.
+* **Ley de Cero Colisión Intra-Lote (Auditada por `validate-openspec-plan.ps1`):**
+  1. Dos tareas del mismo `Lote N` **JAMÁS pueden compartir ningún fichero en su ámbito de escritura (`[CREAR]`, `[MODIFICAR]`, `[ELIMINAR]`)**.
+  2. Ninguna tarea del `Lote N` puede depender funcionalmente de otra tarea del mismo `Lote N` (solo de lotes previos `1 .. N-1`).
+* **Minimización de *Sequential Edit Drift* (Edición del mismo fichero en varios lotes):**
+  * Siempre que sea cohesivo, agrupa todas las modificaciones previstas sobre un mismo fichero en una sola tarea atómica.
+  * Si es inevitable que un fichero sea editado en el `Lote A` y ampliado en el `Lote B`, sepáralos en lotes distintos; el validador emitirá un aviso para recordar que el subagente del `Lote B` debe leer el fichero completo dejado por el `Lote A` antes de editarlo.
 
-### Regla 3.3: Ámbito de Ficheros ($\le 2$ ficheros orientativos) y *File Scope Lock*
-* Cada tarea atómica modifica o crea idealmente **1 o 2 ficheros estrechamente acoplados** (ej. `Componente.jsx` + `Componente.css`).
-* **Bloqueo de Ámbito (*Scope Lock*):** El subagente programador solo puede editar los ficheros listados en su tarea. **Tampoco debe editar `00_Backlog_Maestro.md` ni `Fase_X.md`** (el Manager marcará `[x]` al finalizar el lote, evitando conflictos de escritura en paralelo).
+### Regla 3.4: *Model Tiering* (Etiquetado de Complejidad por Tarea)
+Para optimizar velocidad y cuota sin sacrificar precisión, etiqueta cada tarea con su nivel cognitivo:
+* **`[TIER: MECÁNICA]`** *(candidata a modelo rápido `flash` si el humano lo autoriza)*: Tareas 100% guiadas por tabla/plantilla sin algoritmos complejos (ej. migrar tokens CSS, crear DTOs/modelos declarativos, generar ficheros JSON semilla, actualizar nombres de props).
+* **`[TIER: LÓGICA]`** *(modelo principal `inherit` / `pro`)*: Algoritmos de negocio, cálculos matemáticos, orquestación de estado complejo, servicios con múltiples ramas condicionales o suites de tests con mocks elaborados.
 
-### Regla 3.4: Los 5 Campos Obligatorios de Toda Tarea en `Fase_X_<Nombre>.md`
-1. **`Cuándo (Lote y Dependencias):`** Indica a qué `Lote N` pertenece y qué tareas de lotes previos requiere.
-2. **`Ficheros en Ámbito (Scope Lock):`** Lista exacta con `[CREAR]`, `[MODIFICAR]` o `[ELIMINAR]` y la ruta relativa.
-3. **`Qué (Objetivo Funcional):`** Descripción concisa de la pieza a implementar.
-4. **`Cómo (Instrucciones Quirúrgicas sin Código Fuente):`** Paso a paso detallado (o catálogo de casos *Arrange-Act-Assert* si es una tarea de test).
-5. **`Verificación Determinista / Criterio de Cierre:`**
-   * En tareas de los Bloques 1 y 2 (Producción y Escritura de Tests): *"Sin compilación intermedia. Verificar que los ficheros en ámbito cumplen al 100% las firmas de `01_Contratos_Globales.md` y el estilo Allman, y emitir el bloque final `[OPENSPEC_STATUS: COMPLETED]`."*
-   * En la tarea final del Bloque 3 (Verificación Global): Ejecución de los comandos reales de build y test (`test-backend.ps1`, `npm run build`) y generación de `99_Informe_Fallos_Y_Pendientes.md` si se detectan errores.
+### Regla 3.5: Los 5 Campos Obligatorios de Toda Tarea en `Fase_X_<Nombre>.md`
+Cada tarea debe definirse con cabecera `## Tarea X.Y — [CAPA] [TIER: MECÁNICA|LÓGICA] Título` e incluir:
+1. **`Cuándo (Lote y Dependencias):`** `Lote N` asignado en el Backlog Maestro y tareas previas requeridas.
+2. **`Ficheros en Ámbito (Scope Lock):`** Lista exacta con `[CREAR]`, `[MODIFICAR]` o `[ELIMINAR]` seguida de la ruta relativa entre backticks (orientativamente $\le 2$ ficheros acoplados; nunca mezclar Front+Back ni Producción+Test).
+3. **`Qué (Objetivo Funcional):`** Qué parte exacta del contrato queda resuelta.
+4. **`Cómo (Especificación Técnica Paso a Paso — Sin Código Fuente):`** Instrucciones quirúrgicas referenciando `01_Contratos_Globales.md`, fórmulas, validaciones de bordes y recordatorio de seguir las reglas de estilo del proyecto. (En tareas de Test: mocks exactos y catálogo numerado de casos con *Arrange / Act / Assert*).
+5. **`Verificación Determinista:`** Indicar explícitamente *"Sin compilación/ejecución intermedia: verificar lectura previa idempotente, cumplimiento estricto de `01_Contratos_Globales.md` y estándares del proyecto, y cerrar con `[OPENSPEC_STATUS: COMPLETED]`."* (Solo la tarea final del Bloque 3 ejecuta los comandos reales de compilación y tests).
 
 ---
 
-## 4. Delegación de Redacción de Fases en Paralelo (Ahorro de Tiempo en Planificación)
+## 4. Redacción Acelerada en Paralelo, `Humans.md` y Auditoría del Plan
 
-Para reducir drásticamente el tiempo de la **Etapa 2 (Planificación)**:
-1. Tú (el Manager) redactas primero `01_Contratos_Globales.md`.
-2. Si el plan tiene varias fases, lanza **Subagentes Planificadores de Fase en lotes paralelos de 2 o 3 a la vez** (usando la **Plantilla 2** de [04-subagent-prompt-templates.md](./04-subagent-prompt-templates.md)) para que redacten simultáneamente `Fase_1.md`, `Fase_2.md`, `Fase_3.md`, etc.
-3. Una vez que terminen, tú ensamblas `00_Backlog_Maestro.md` organizando todas sus tareas en **Lotes Paralelos (`Lote 1`, `Lote 2`...)**, redactas `Humans.md` y ejecutas [validate-openspec-plan.ps1](../scripts/validate-openspec-plan.ps1).
+1. **Redacción Paralela de Fases:** Una vez que tú (el Manager) has escrito `01_Contratos_Globales.md`, si hay 3 o más fases, lanza **Subagentes Planificadores de Fase en lotes de 2–3 en paralelo** (Plantilla 2 de [04-subagent-prompt-templates.md](./04-subagent-prompt-templates.md)) para redactar los `Fase_X_<Nombre>.md` en una fracción del tiempo.
+2. **Ensamblado del Backlog y `Humans.md`:** Construye `00_Backlog_Maestro.md` organizando los Lotes Paralelos sin colisiones y redacta `Humans.md` ([template-humans.md](../resources/template-humans.md)) incluyendo al final la recomendación de **Modo de Ejecución** (`invoke_subagent` vs `run_workflow` y *Model Tiering*).
+3. **Auditoría Determinista Obligatoria:** Ejecuta [validate-openspec-plan.ps1](../scripts/validate-openspec-plan.ps1). Prohibido presentar el plan al humano hasta que el validador devuelva **`0 errores`**.
