@@ -3,8 +3,9 @@
 Calculo determinista de serie historica (5-10 anos), ratios fundamentales y 5 graficos PNG
 para Equity Research OpenSpec:
   - Consume sec_companyfacts.json (prioritario para US) y/o market_data.json (yfinance)
-  - Genera 01_financials.json (Verdad Unica numerica)
-  - Genera 5 graficos limpios en Charts/ (matplotlib)
+  - Resuelve colisiones de calendarios 52/53 semanas (cierres a inicios de enero),
+    rellena huecos pre-ASC 606 sin pisar tags nuevos y evita doble conteo en Caja y Deuda.
+  - Genera 01_financials.json (Verdad Unica numerica) y 5 graficos PNG en Charts/ (matplotlib).
 """
 
 import argparse
@@ -20,13 +21,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-# Etiquetas XBRL US-GAAP ordenadas por prioridad
+# Etiquetas XBRL US-GAAP ordenadas por prioridad estricta.
+# Nota: Caja y Deuda separan tags combinados de tags desglosados para evitar doble conteo.
 XBRL_TAGS = {
     "revenue": [
         "RevenueFromContractWithCustomerExcludingAssessedTax",
-        "Revenues",
-        "SalesRevenueNet",
         "RevenueFromContractWithCustomerIncludingAssessedTax",
+        "SalesRevenueNet",
+        "Revenues",
     ],
     "gross_profit": ["GrossProfit"],
     "cost_of_revenue": ["CostOfGoodsAndServicesSold", "CostOfRevenue", "CostOfGoodsSold"],
@@ -40,7 +42,7 @@ XBRL_TAGS = {
         "PaymentsToAcquireProductiveAssets",
         "CapitalExpendituresIncurredButNotYetPaid",
     ],
-    "dividends_paid": ["PaymentsOfDividends", "PaymentsOfDividendsCommonStock"],
+    "dividends_paid": ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"],
     "buybacks": ["PaymentsForRepurchaseOfCommonStock"],
     "sbc": ["ShareBasedCompensation"],
     "depreciation_amortization": [
@@ -53,14 +55,23 @@ XBRL_TAGS = {
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
     ],
-    "cash": [
-        "CashAndCashEquivalentsAtCarryingValue",
-        "CashCashEquivalentsAndShortTermInvestments",
-    ],
+    "cash_combined": ["CashCashEquivalentsAndShortTermInvestments"],
+    "cash_only": ["CashAndCashEquivalentsAtCarryingValue"],
     "short_term_investments": ["ShortTermInvestments", "MarketableSecuritiesCurrent"],
-    "debt_current": ["ShortTermBorrowings", "LongTermDebtCurrent", "DebtCurrent"],
-    "debt_long_term": ["LongTermDebtNoncurrent", "LongTermDebt"],
-    "equity": ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+    "debt_combined": [
+        "DebtAndCapitalLeaseObligations",
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+    ],
+    "debt_current": ["DebtCurrent", "LongTermDebtCurrent", "ShortTermBorrowings"],
+    "debt_long_term_noncurrent": ["LongTermDebtNoncurrent"],
+    "debt_long_term_ fallback": ["LongTermDebt"],
+    "operating_lease_liability": ["OperatingLeaseLiability"],
+    "operating_lease_current": ["OperatingLeaseLiabilityCurrent"],
+    "operating_lease_noncurrent": ["OperatingLeaseLiabilityNoncurrent"],
+    "equity": [
+        "StockholdersEquity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    ],
     "total_assets": ["Assets"],
     "goodwill": ["Goodwill"],
     "intangibles": ["IntangibleAssetsNetExcludingGoodwill", "FiniteLivedIntangibleAssetsNet"],
@@ -81,83 +92,129 @@ def calc_cagr(start_val: float | None, end_val: float | None, n_years: int) -> f
     return ((end_val / start_val) ** (1.0 / n_years) - 1.0) * 100.0
 
 
-def extract_xbrl_annual_series(companyfacts: dict, max_years: int = 10) -> dict[int, dict[str, float]]:
+def normalize_fiscal_year_from_end_date(end_date: str) -> int | None:
+    """
+    Evita colisiones en calendarios 52/53 semanas donde un cierre de diciembre cae
+    entre el 1 y el 15 de enero del ano siguiente (ej. 2025-01-03 vs 2025-12-28).
+    """
+    try:
+        parts = end_date.split("-")
+        yr = int(parts[0])
+        mo = int(parts[1]) if len(parts) > 1 else 12
+        dy = int(parts[2]) if len(parts) > 2 else 31
+        if mo == 1 and dy <= 15:
+            return yr - 1
+        return yr
+    except Exception:
+        return None
+
+
+def extract_xbrl_annual_series(companyfacts: dict, max_years: int = 10) -> tuple[dict[int, dict[str, float]], dict[int, str]]:
     us_gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     ifrs = companyfacts.get("facts", {}).get("ifrs-full", {})
     taxonomy = us_gaap if us_gaap else ifrs
 
     annual_by_year: dict[int, dict[str, float]] = {}
+    period_end_by_year: dict[int, str] = {}
 
     for metric, tag_list in XBRL_TAGS.items():
-        # Recolectar mejor valor anual por ano fiscal (form 10-K o 20-F)
-        best_for_metric: dict[int, tuple[str, float]] = {}
+        metric_clean = metric.strip()
+        filled_for_metric: dict[int, tuple[str, float, str]] = {}
+
         for tag in tag_list:
             tag_obj = taxonomy.get(tag)
             if not tag_obj:
                 continue
             units = tag_obj.get("units", {})
-            unit_key = "USD/shares" if metric == "eps_diluted" else ("shares" if metric == "shares_diluted" else None)
-            if unit_key is None:
+            unit_key = "USD/shares" if metric_clean == "eps_diluted" else ("shares" if metric_clean == "shares_diluted" else None)
+            if unit_key is None or unit_key not in units:
                 unit_key = next(iter(units.keys()), None)
             entries = units.get(unit_key, []) if unit_key else []
 
+            # Recolectar candidatos de ESTE tag (quedandose con el filing mas reciente por ano)
+            tag_candidates: dict[int, tuple[str, float, str]] = {}
             for e in entries:
                 form = str(e.get("form", ""))
-                if form not in {"10-K", "20-F", "10-K/A"}:
+                if form not in {"10-K", "20-F", "10-K/A", "20-F/A"}:
                     continue
+                # Descartar sub-segmentos dimensionales si el nodo incluye 'segment'
+                if e.get("segment"):
+                    continue
+
                 val = e.get("val")
                 end_date = str(e.get("end", ""))
                 filed = str(e.get("filed", ""))
-                if val is None or len(end_date) < 4:
+                if val is None or len(end_date) < 10:
                     continue
 
-                # Para flujos (tienen 'start'), asegurarse de que cubre ~1 ano (>= 300 dias)
+                # Para metricas de flujo (tienen 'start'), exigir ventana anual (~330 a 385 dias)
                 start_date = e.get("start")
                 if start_date:
                     try:
                         y1, m1, d1 = map(int, str(start_date).split("-"))
                         y2, m2, d2 = map(int, end_date.split("-"))
                         approx_days = (y2 - y1) * 365 + (m2 - m1) * 30 + (d2 - d1)
-                        if approx_days < 300 or approx_days > 400:
+                        if approx_days < 330 or approx_days > 385:
                             continue
                     except Exception:
                         continue
+                else:
+                    # Para metricas de balance (instantaneas), si viene 'frame' trimestral Q1/Q2/Q3, saltar
+                    frame = str(e.get("frame", ""))
+                    if frame and any(q in frame for q in ("Q1I", "Q2I", "Q3I")):
+                        continue
 
-                fy = int(end_date[:4])
-                # Quedarse con el dato mas recientemente reportado (reexpresado)
-                if fy not in best_for_metric or filed >= best_for_metric[fy][0]:
-                    best_for_metric[fy] = (filed, float(val))
+                fy = normalize_fiscal_year_from_end_date(end_date)
+                if fy is None:
+                    continue
 
-            # Si ya tenemos >= 5 anos con la etiqueta prioritaria, no pisar con alias secundarios
-            if len(best_for_metric) >= 5:
-                break
+                if fy not in tag_candidates or filed >= tag_candidates[fy][0]:
+                    tag_candidates[fy] = (filed, float(val), end_date)
 
-        for fy, (_, val) in best_for_metric.items():
-            annual_by_year.setdefault(fy, {})[metric] = val
+            # Solo rellenar anos que NO hayan sido cubiertos por un tag de mayor prioridad
+            for fy, cand in tag_candidates.items():
+                if fy not in filled_for_metric:
+                    filled_for_metric[fy] = cand
 
-    sorted_years = sorted(annual_by_year.keys())[-max_years:]
-    return {yr: annual_by_year[yr] for yr in sorted_years}
+        for fy, (_, val, end_dt) in filled_for_metric.items():
+            annual_by_year.setdefault(fy, {})[metric_clean] = val
+            if metric_clean == "revenue" or fy not in period_end_by_year:
+                period_end_by_year[fy] = end_dt
+
+    # Filtrar anos fantasma sin metricas troncales (ej. solo un dato aislado de balance antiguo)
+    valid_years = [
+        yr
+        for yr in sorted(annual_by_year.keys())
+        if any(k in annual_by_year[yr] for k in ("revenue", "net_income", "ocf"))
+    ][-max_years:]
+
+    return {yr: annual_by_year[yr] for yr in valid_years}, {yr: period_end_by_year.get(yr, f"{yr}-12-31") for yr in valid_years}
 
 
-def extract_yfinance_fallback(market_data: dict) -> dict[int, dict[str, float]]:
+def extract_yfinance_fallback(market_data: dict) -> tuple[dict[int, dict[str, float]], dict[int, str]]:
     fb = market_data.get("financials_fallback", {})
     inc = fb.get("income_stmt", {})
     bs = fb.get("balance_sheet", {})
     cf = fb.get("cashflow", {})
 
-    years = sorted({int(k[:4]) for k in list(inc.keys()) + list(bs.keys()) + list(cf.keys()) if len(k) >= 4})
+    all_dates = sorted(set(list(inc.keys()) + list(bs.keys()) + list(cf.keys())))
     out: dict[int, dict[str, float]] = {}
+    period_ends: dict[int, str] = {}
 
-    def pick(section: dict, yr: int, keys: list[str]) -> float | None:
-        for date_str, rows in section.items():
-            if date_str.startswith(str(yr)):
-                for k in keys:
-                    if k in rows and isinstance(rows[k], (int, float)):
-                        return float(rows[k])
-        return None
+    for date_str in all_dates:
+        if len(date_str) < 4:
+            continue
+        yr = normalize_fiscal_year_from_end_date(date_str[:10]) or int(date_str[:4])
 
-    for yr in years:
-        rec = {}
+        def pick(section: dict, keys: list[str]) -> float | None:
+            rows = section.get(date_str, {})
+            for k in keys:
+                if k in rows and isinstance(rows[k], (int, float)):
+                    return float(rows[k])
+            return None
+
+        rec = out.setdefault(yr, {})
+        period_ends[yr] = date_str[:10]
         mapping = [
             ("revenue", inc, ["Total Revenue", "Operating Revenue"]),
             ("gross_profit", inc, ["Gross Profit"]),
@@ -174,25 +231,63 @@ def extract_yfinance_fallback(market_data: dict) -> dict[int, dict[str, float]]:
             ("buybacks", cf, ["Repurchase Of Capital Stock"]),
             ("sbc", cf, ["Stock Based Compensation"]),
             ("depreciation_amortization", cf, ["Depreciation And Amortization"]),
-            ("cash", bs, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"]),
-            ("debt_long_term", bs, ["Total Debt", "Long Term Debt"]),
+            ("cash_combined", bs, ["Cash Cash Equivalents And Short Term Investments"]),
+            ("cash_only", bs, ["Cash And Cash Equivalents"]),
+            ("debt_combined", bs, ["Total Debt"]),
+            ("debt_long_term_noncurrent", bs, ["Long Term Debt"]),
+            ("debt_current", bs, ["Current Debt"]),
             ("equity", bs, ["Stockholders Equity", "Common Stock Equity"]),
             ("total_assets", bs, ["Total Assets"]),
             ("goodwill", bs, ["Goodwill"]),
         ]
         for field, sec, keys in mapping:
-            v = pick(sec, yr, keys)
+            v = pick(sec, keys)
             if v is not None:
                 if field in {"capex", "dividends_paid", "buybacks"}:
                     v = abs(v)
                 rec[field] = v
-        if rec:
-            out[yr] = rec
-    return out
+
+    out = {yr: rec for yr, rec in out.items() if rec}
+    return out, period_ends
 
 
-def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_history: list[dict]) -> list[dict]:
-    # Precio medio o de cierre por ano para calcular PER historico propio
+def resolve_cash(d: dict[str, float]) -> float | None:
+    """Evita duplicar inversiones a corto plazo si ya existe el tag agregado."""
+    if d.get("cash_combined") is not None:
+        return d["cash_combined"]
+    if d.get("cash_only") is not None:
+        return d["cash_only"] + (d.get("short_term_investments") or 0.0)
+    return None
+
+
+def resolve_debt_and_leases(d: dict[str, float]) -> tuple[float | None, float | None]:
+    """
+    Resuelve deuda financiera total sin duplicar porcion corriente, y extrae pasivos por
+    arrendamiento operativo (ASC 842 / IFRS 16) por separado para transparencia sectorial.
+    """
+    leases = d.get("operating_lease_liability")
+    if leases is None and (d.get("operating_lease_current") is not None or d.get("operating_lease_noncurrent") is not None):
+        leases = (d.get("operating_lease_current") or 0.0) + (d.get("operating_lease_noncurrent") or 0.0)
+
+    if d.get("debt_long_term_noncurrent") is not None or d.get("debt_current") is not None:
+        debt_fin = (d.get("debt_long_term_noncurrent") or 0.0) + (d.get("debt_current") or 0.0)
+        if debt_fin > 0 or d.get("debt_long_term_noncurrent") is not None:
+            return debt_fin, leases
+
+    if d.get("debt_combined") is not None:
+        return d["debt_combined"], leases
+
+    if d.get("debt_long_term_fallback") is not None:
+        return d["debt_long_term_fallback"], leases
+
+    return None, leases
+
+
+def compute_annual_metrics(
+    raw_by_year: dict[int, dict[str, float]],
+    period_ends: dict[int, str],
+    price_history: list[dict],
+) -> list[dict]:
     year_close: dict[int, float] = {}
     for pt in price_history:
         yr = int(pt["date"][:4])
@@ -220,10 +315,8 @@ def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_histo
         da = d.get("depreciation_amortization")
         ebitda = (ebit + da) if (ebit is not None and da is not None) else None
 
-        cash = (d.get("cash") or 0.0) + (d.get("short_term_investments") or 0.0) if (d.get("cash") is not None) else None
-        debt_total = None
-        if d.get("debt_current") is not None or d.get("debt_long_term") is not None:
-            debt_total = (d.get("debt_current") or 0.0) + (d.get("debt_long_term") or 0.0)
+        cash = resolve_cash(d)
+        debt_total, lease_liab = resolve_debt_and_leases(d)
         net_debt = (debt_total - cash) if (debt_total is not None and cash is not None) else None
 
         equity = d.get("equity")
@@ -240,12 +333,15 @@ def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_histo
         roe = (safe_div(ni, equity) * 100.0) if (ni is not None and equity and equity > 0) else None
 
         rev_yoy = ((rev / prev_rev - 1.0) * 100.0) if (rev is not None and prev_rev and prev_rev > 0) else None
-        prev_rev = rev
+        if rev is not None:
+            prev_rev = rev
 
         close_yr = year_close.get(yr)
         pe_yr = (close_yr / eps) if (close_yr and eps and eps > 0) else None
 
-        # Convertir magnitudes monetarias a millones para lectura limpia
+        div_paid = abs(d["dividends_paid"]) if d.get("dividends_paid") is not None else None
+        payout_fcf = (safe_div(div_paid, fcf) * 100.0) if (div_paid is not None and fcf and fcf > 0) else None
+
         def to_m(v: float | None) -> float | None:
             return round(v / 1e6, 2) if v is not None else None
 
@@ -255,6 +351,7 @@ def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_histo
         rows.append(
             {
                 "year": yr,
+                "period_end": period_ends.get(yr, f"{yr}-12-31"),
                 "revenue_m": to_m(rev),
                 "revenue_yoy_pct": r2(rev_yoy),
                 "gross_profit_m": to_m(gp),
@@ -272,11 +369,13 @@ def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_histo
                 "fcf_margin_pct": r2(safe_div(fcf, rev) * 100.0 if safe_div(fcf, rev) is not None else None),
                 "fcf_per_share": r2(fcf_per_share),
                 "fcf_conversion_pct": r2(safe_div(fcf, ni) * 100.0 if (fcf is not None and ni and ni > 0) else None),
-                "dividends_paid_m": to_m(abs(d["dividends_paid"])) if d.get("dividends_paid") is not None else None,
+                "dividends_paid_m": to_m(div_paid),
+                "payout_fcf_pct": r2(payout_fcf),
                 "buybacks_m": to_m(abs(d["buybacks"])) if d.get("buybacks") is not None else None,
                 "sbc_m": to_m(d.get("sbc")),
                 "cash_m": to_m(cash),
                 "debt_total_m": to_m(debt_total),
+                "operating_lease_liability_m": to_m(lease_liab),
                 "net_debt_m": to_m(net_debt),
                 "net_debt_to_ebitda": r2(safe_div(net_debt, ebitda)) if (net_debt is not None and ebitda and ebitda > 0) else None,
                 "interest_expense_m": to_m(abs(d["interest_expense"])) if d.get("interest_expense") is not None else None,
@@ -284,6 +383,7 @@ def compute_annual_metrics(raw_by_year: dict[int, dict[str, float]], price_histo
                 "equity_m": to_m(equity),
                 "total_assets_m": to_m(d.get("total_assets")),
                 "goodwill_m": to_m(d.get("goodwill")),
+                "intangibles_ex_goodwill_m": to_m(d.get("intangibles")),
                 "roic_pct": r2(roic),
                 "roce_pct": r2(roce),
                 "roe_pct": r2(roe),
@@ -312,7 +412,7 @@ def generate_charts(series: list[dict], ticker: str, currency: str, out_charts: 
     years = [str(r["year"]) for r in series]
     x = np.arange(len(years))
 
-    # 1. Ingresos, EBIT, Beneficio Neto y FCF
+    # 1. Ingresos, EBIT y FCF
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
     w = 0.25
     rev = [r["revenue_m"] or 0 for r in series]
@@ -368,16 +468,19 @@ def generate_charts(series: list[dict], ticker: str, currency: str, out_charts: 
     plt.close(fig)
     generated.append(p3.name)
 
-    # 4. Flujo de Caja vs Retorno al Accionista (Dividendos + Recompras)
+    # 4. Flujo de Caja vs Retorno al Accionista (Dividendos + Recompras + SBC)
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
     div = [r["dividends_paid_m"] or 0 for r in series]
     buy = [r["buybacks_m"] or 0 for r in series]
+    sbc = [r["sbc_m"] or 0 for r in series]
     ax.bar(x - 0.18, fcf, width=0.35, label="Free Cash Flow (FCF)", color="#548235")
     ax.bar(x + 0.18, div, width=0.35, label="Dividendos Pagados", color="#1F4E79")
-    ax.bar(x + 0.18, buy, bottom=div, width=0.35, label="Recompras de Acciones", color="#9DC3E6")
+    ax.bar(x + 0.18, buy, bottom=div, width=0.35, label="Recompras Brutas", color="#9DC3E6")
+    if any(v > 0 for v in sbc):
+        ax.plot(x, sbc, marker="^", linestyle="--", color="#C00000", linewidth=1.8, label="SBC (Dilucion en Acciones)")
     ax.set_xticks(x)
     ax.set_xticklabels(years)
-    style_ax(ax, f"{ticker} — Generacion de FCF vs Retorno al Accionista", f"{currency} millones")
+    style_ax(ax, f"{ticker} — Generacion de FCF vs Retorno al Accionista y SBC", f"{currency} millones")
     ax.legend(frameon=False)
     p4 = out_charts / "04_caja_y_retorno_accionista.png"
     fig.tight_layout()
@@ -423,25 +526,40 @@ def main() -> int:
 
     source_used = "none"
     raw_by_year: dict[int, dict[str, float]] = {}
+    period_ends: dict[int, str] = {}
 
     if sec_file.exists():
         sec_facts = json.loads(sec_file.read_text(encoding="utf-8"))
-        raw_by_year = extract_xbrl_annual_series(sec_facts, max_years=10)
+        raw_by_year, period_ends = extract_xbrl_annual_series(sec_facts, max_years=10)
         source_used = "SEC XBRL companyfacts"
 
     if len(raw_by_year) < 3 and market_data.get("financials_fallback"):
-        raw_by_year = extract_yfinance_fallback(market_data)
+        raw_by_year, period_ends = extract_yfinance_fallback(market_data)
         source_used = "yfinance financials_fallback"
 
-    series = compute_annual_metrics(raw_by_year, price_history)
+    series = compute_annual_metrics(raw_by_year, period_ends, price_history)
 
-    # Resumen de CAGRs (3, 5, 10 anos)
     def series_cagr(field: str, n: int) -> float | None:
         valid = [r for r in series if r.get(field) is not None]
         if len(valid) <= n:
             return None
-        val = calc_cagr(valid[-1 - n][field], valid[-1][field], n)
+        actual_span = int(valid[-1]["year"]) - int(valid[-1 - n]["year"])
+        if actual_span <= 0:
+            return None
+        val = calc_cagr(valid[-1 - n][field], valid[-1][field], actual_span)
         return round(val, 2) if val is not None else None
+
+    # Variacion acumulada de acciones diluidas a 5 anos (%)
+    shares_valid = [r for r in series if r.get("shares_diluted_m") is not None and r["shares_diluted_m"] > 0]
+    shares_change_5y_pct = None
+    if len(shares_valid) >= 6:
+        s_start = shares_valid[-6]["shares_diluted_m"]
+        s_end = shares_valid[-1]["shares_diluted_m"]
+        shares_change_5y_pct = round(((s_end / s_start) - 1.0) * 100.0, 2)
+    elif len(shares_valid) >= 2:
+        s_start = shares_valid[0]["shares_diluted_m"]
+        s_end = shares_valid[-1]["shares_diluted_m"]
+        shares_change_5y_pct = round(((s_end / s_start) - 1.0) * 100.0, 2)
 
     pe_valid = [r["pe_ratio"] for r in series if r["pe_ratio"] is not None and 0 < r["pe_ratio"] < 150]
     charts = generate_charts(series, args.ticker.upper(), currency, Path(args.out_charts))
@@ -449,6 +567,8 @@ def main() -> int:
     output = {
         "ticker": args.ticker.upper(),
         "company_name": market_data.get("company_name"),
+        "sector": market_data.get("sector"),
+        "industry": market_data.get("industry"),
         "currency": currency,
         "primary_data_source": source_used,
         "market_snapshot": {
@@ -462,6 +582,7 @@ def main() -> int:
             "drawdown_from_period_high_pct": market_data.get("drawdown_from_period_high_pct"),
             "historical_pe_mean": round(float(np.mean(pe_valid)), 2) if pe_valid else None,
             "historical_pe_median": round(float(np.median(pe_valid)), 2) if pe_valid else None,
+            "shares_diluted_change_5y_pct": shares_change_5y_pct,
         },
         "cagrs_pct": {
             "revenue": {"3y": series_cagr("revenue_m", 3), "5y": series_cagr("revenue_m", 5), "9y": series_cagr("revenue_m", 9)},

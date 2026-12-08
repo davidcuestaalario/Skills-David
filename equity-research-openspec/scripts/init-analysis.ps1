@@ -61,6 +61,7 @@ $Plantillas = @{
     "template-humans.md"         = "Humans.md"
     "template-master-backlog.md" = "00_Backlog_Maestro.md"
     "template-fact-sheet.md"     = "01_Fact_Sheet_Financiero.md"
+    "template-final-report.md"   = "03_Sintesis_Y_Veredicto.md"
 }
 
 foreach( $lSrcName in $Plantillas.Keys )

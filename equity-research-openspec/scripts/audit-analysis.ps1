@@ -23,18 +23,18 @@ if( -not ( Test-Path $AnalysisDir ) )
 $BorradoresDir = Join-Path $AnalysisDir "Borradores"
 $ChartsDir = Join-Path $AnalysisDir "Charts"
 
-# 1. Verificar existencia de los 7 capitulos obligatorios
-$CapsEsperados = @(
-    "Cap_00_Modelo_Negocio.md",
-    "Cap_01_Auditoria_Cuantitativa.md",
-    "Cap_02_Solvencia_Balance.md",
-    "Cap_03_Foso_Competitivo.md",
-    "Cap_04_Capital_Allocation_Directiva.md",
-    "Cap_05_Riesgos_PreMortem.md",
-    "Cap_06_Valoracion.md"
-)
+# Subsecciones obligatorias por capitulo para garantizar 100% de comparabilidad estructural
+$SubseccionesObligatorias = @{
+    "Cap_00_Modelo_Negocio.md"               = @( "0.1" , "0.2" , "0.3" , "0.4" )
+    "Cap_01_Auditoria_Cuantitativa.md"       = @( "1.1" , "1.2" , "1.3" , "1.4" , "1.5" )
+    "Cap_02_Solvencia_Balance.md"            = @( "2.1" , "2.2" , "2.3" , "2.4" )
+    "Cap_03_Foso_Competitivo.md"             = @( "3.1" , "3.2" , "3.3" )
+    "Cap_04_Capital_Allocation_Directiva.md" = @( "4.1" , "4.2" , "4.3" , "4.4" )
+    "Cap_05_Riesgos_PreMortem.md"            = @( "5.1" , "5.2" , "5.3" , "5.4" )
+    "Cap_06_Valoracion.md"                   = @( "6.1" , "6.2" , "6.3" , "6.4" , "6.5" , "6.6" )
+}
 
-foreach( $lCap in $CapsEsperados )
+foreach( $lCap in ( $SubseccionesObligatorias.Keys | Sort-Object ) )
 {
     $lCapPath = Join-Path $BorradoresDir $lCap
     if( -not ( Test-Path $lCapPath ) )
@@ -45,30 +45,47 @@ foreach( $lCap in $CapsEsperados )
 
     $lText = Get-Content -Path $lCapPath -Raw -Encoding UTF8
 
-    # Placeholders sin rellenar
+    # 1. Placeholders sin rellenar
     if( $lText -match '\{\{[A-Z0-9_]+\}\}' )
     {
         $Criticos.Add( "[$lCap] Contiene marcador de plantilla sin rellenar: $($Matches[0])" )
     }
 
-    # Falso amigo 'billones' con numero (ej. 84.3 billones, $10 billones)
+    # 2. Bloque de protocolo [OPENSPEC_STATUS] infiltrado por error dentro del archivo
+    if( $lText -match '\[OPENSPEC_STATUS:' )
+    {
+        $Criticos.Add( "[$lCap] Contiene marca '[OPENSPEC_STATUS:' infiltrada dentro del Markdown (debe ir solo en el mensaje del subagente)." )
+    }
+
+    # 3. Falso amigo 'billones' con numero (ej. 84.3 billones, $10 billones)
     if( $lText -match '(?i)(USD|\$|EUR)?\s*\d+[\.,]?\d*\s*billones\b' )
     {
         $Criticos.Add( "[$lCap] FALSO AMIGO DETECTADO ('$($Matches[0])'). Prohibido usar 'billones' para miles de millones." )
     }
 
-    # Comprobar presencia minima de citas de fuente [...]
-    $lCitas = [regex]::Matches( $lText , '\[[^\]]{3,80}\]' )
-    if( $lCitas.Count -lt 3 )
+    # 4. Verificar subsecciones numeradas obligatorias (### X.Y)
+    foreach( $lSub in $SubseccionesObligatorias[$lCap] )
     {
-        $Advertencias.Add( "[$lCap] Baja densidad de citas de fuente detectada ($($lCitas.Count) referencias entre corchetes)." )
+        $lSubEsc = [regex]::Escape( $lSub )
+        if( $lText -notmatch "(?m)^###\s+${lSubEsc}\b" )
+        {
+            $Criticos.Add( "[$lCap] Falta la subseccion estructural obligatoria '### $lSub' (rompe la comparabilidad entre empresas)." )
+        }
     }
 
-    # Contar gaps explicitos
+    # 5. Contar SOLO citas reales [Fuente...], excluyendo enlaces Markdown [texto](url), imagenes ![alt](url) y checkboxes [x]
+    $lTextoSinImgsLinks = [regex]::Replace( $lText , '!?\[[^\]]*\]\([^)]+\)' , '' )
+    $lCitas = [regex]::Matches( $lTextoSinImgsLinks , '\[(?![ xX]\])[^\]]{3,90}\]' )
+    if( $lCitas.Count -lt 3 )
+    {
+        $Advertencias.Add( "[$lCap] Baja densidad de citas reales de fuente ($($lCitas.Count) citas entre corchetes tras excluir links/imagenes)." )
+    }
+
+    # 6. Contar gaps explicitos
     $lGaps = [regex]::Matches( $lText , '(?i)Dato no disponible en la documentaci.+n oficial' )
     $GapsEncontrados += $lGaps.Count
 
-    # Verificar que las imagenes referenciadas existen en Charts/
+    # 7. Verificar imagenes referenciadas y su existencia en Charts/
     $lImgs = [regex]::Matches( $lText , '!\[[^\]]*\]\(([^)]+)\)' )
     foreach( $lImg in $lImgs )
     {
@@ -82,14 +99,14 @@ foreach( $lCap in $CapsEsperados )
     }
 }
 
-# 2. Comprobar requisitos estructurales clave por capitulo
+# 8. Comprobar requisitos especificos de contenido
 $Cap3Path = Join-Path $BorradoresDir "Cap_03_Foso_Competitivo.md"
 if( Test-Path $Cap3Path )
 {
     $lCap3 = Get-Content -Path $Cap3Path -Raw -Encoding UTF8
-    if( $lCap3 -notmatch '(?i)Mapa Competitivo' )
+    if( $lCap3 -notmatch '(?i)Mapa Competitivo' -or $lCap3 -notmatch '(?m)^\|.+\|.+\|' )
     {
-        $Advertencias.Add( "[Cap_03_Foso_Competitivo.md] No se detecto la subseccion obligatoria 'Mapa Competitivo'." )
+        $Advertencias.Add( "[Cap_03_Foso_Competitivo.md] Verifica que incluya la tabla Markdown de 'Mapa Competitivo'." )
     }
 }
 
@@ -103,22 +120,25 @@ if( Test-Path $Cap6Path )
     }
 }
 
-# 3. Revisar informe final si ya fue ensamblado
+# 9. Revisar informe final si ya fue ensamblado
 $InformesFinales = Get-ChildItem -Path $AnalysisDir -Filter "Informe_Final_*.md" -File -ErrorAction SilentlyContinue
 foreach( $lInf in $InformesFinales )
 {
     $lInfText = Get-Content -Path $lInf.FullName -Raw -Encoding UTF8
-    if( $lInfText -match '\{\{[A-Z0-9_]+\}\}' )
+    if( $lInfText -match '\{\{[A-Z0-9_]+\}\}|<!--\s*INJECT_CAP_' )
     {
-        $Criticos.Add( "[$($lInf.Name)] Contiene marcador sin rellenar: $($Matches[0])" )
+        $Criticos.Add( "[$($lInf.Name)] Contiene marcador sin rellenar o sin inyectar: $($Matches[0])" )
     }
     if( $lInfText -match '(?i)(USD|\$|EUR)?\s*\d+[\.,]?\d*\s*billones\b' )
     {
         $Criticos.Add( "[$($lInf.Name)] FALSO AMIGO DETECTADO ('$($Matches[0])')." )
     }
+    if( $lInfText -match '\]\(\.\./Charts/' )
+    {
+        $Criticos.Add( "[$($lInf.Name)] Contiene ruta rota '../Charts/' en la raiz (ejecuta assemble-final-report.ps1 para normalizar a 'Charts/')." )
+    }
 }
 
-# 4. Reporte final
 Write-Host "`nMenciones 'Dato no disponible en la documentacion oficial': $GapsEncontrados" -ForegroundColor White
 
 if( $Advertencias.Count -gt 0 )

@@ -11,6 +11,7 @@
 | Pilar / KPI | Dato / Calificación | Referencia / Comentario |
 | :--- | :---: | :--- |
 | **Ventas último ejercicio (CAGR 5A)** | {{VENTAS_Y_CAGR}} | [Fuente] |
+| **Evolución YTD / Guidance Año en Curso** | {{YTD_Y_GUIDANCE}} | [Fuente] |
 | **CAGR BPA Diluido (5A) / FCF por acción (5A)** | {{CAGR_BPA_FCF}} | [Fuente] |
 | **Margen Bruto / Margen Operativo (GAAP)** | {{MARGENES}} | [Fuente] |
 | **ROIC (con Goodwill) / Conversión FCF** | {{ROIC_Y_CONV}} | [Fuente] |
@@ -19,11 +20,12 @@
 | **Dividendo Yield / Payout sobre FCF** | {{DIV_Y_PAYOUT}} | [Fuente] |
 | **Variación Acciones Diluidas (5A)** | {{VAR_ACCIONES}} | [Fuente] |
 | **PER Actual vs Media Histórica Propia** | {{PER_VS_HIST}} | [Fuente] |
-| **Rango Valor Intrínseco (Bear / Base / Bull)** | {{RANGO_VALOR}} | [compute_valuation.py] |
+| **Reverse DCF (Crec. FCF descontado hoy)** | {{REVERSE_DCF}} | [compute_valuation.py] |
+| **Rango Valor Intrínseco DCF / TSR 5A (Base)** | {{RANGO_VALOR}} | [compute_valuation.py] |
 
-### Scorecard por Pilar (1 = Débil, 5 = Excepcional)
+### Scorecard Comparable por Pilar (Rúbrica Oficial Anexo 5: 1 = Débil, 5 = Excepcional)
 
-| Pilar de Calidad | Puntuación (1-5) | Síntesis en 1 línea |
+| Pilar de Calidad | Puntuación (1-5) | Síntesis Justificada según Rúbrica |
 | :--- | :---: | :--- |
 | 1. Modelo de Negocio y Foso (Moat) | {{SCORE_MOAT}} / 5 | {{NOTA_MOAT}} |
 | 2. Crecimiento y Rentabilidad (ROIC/Márgenes) | {{SCORE_QUANT}} / 5 | {{NOTA_QUANT}} |
@@ -40,31 +42,31 @@
 
 ---
 
-{{CONTENIDO_CAPITULO_0}}
+<!-- INJECT_CAP_0 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_1}}
+<!-- INJECT_CAP_1 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_2}}
+<!-- INJECT_CAP_2 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_3}}
+<!-- INJECT_CAP_3 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_4}}
+<!-- INJECT_CAP_4 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_5}}
+<!-- INJECT_CAP_5 -->
 
 ---
 
-{{CONTENIDO_CAPITULO_6}}
+<!-- INJECT_CAP_6 -->
 
 ---
 

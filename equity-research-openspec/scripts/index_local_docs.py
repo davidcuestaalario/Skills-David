@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Indexador local determinista de documentos en 00_Inputs/:
-- Convierte PDFs locales a texto Markdown paginado ([PAGE X]) usando pypdf
-- Copia/normaliza archivos TXT/MD existentes
-- Genera INDEX_DOCUMENTOS.md con el mapa de paginas/lineas donde aparecen temas clave
-  (segmentos, deuda, vencimientos, goodwill, dividendos, recompras, SBC, risk factors, guidance)
-  para que los subagentes extractores (flash) lean solo las secciones exactas sin saturar contexto.
+Indexador local determinista bilingue (EN + ES) de documentos en 00_Inputs/:
+- Convierte PDFs locales a texto Markdown paginado ([PAGE X]) usando pypdf.
+- Copia/normaliza archivos TXT/MD existentes.
+- Genera INDEX_DOCUMENTOS.md cubriendo TANTO la primera mitad como las Notas a los Estados
+  Financieros (Item 7 / Item 8 / Notas de la Memoria) al final de informes largos de 150-300 paginas,
+  priorizando bloques con tablas numericas o encabezados de Nota contable.
 """
 
 import argparse
@@ -17,25 +17,78 @@ from pypdf import PdfReader
 
 
 TOPIC_PATTERNS = {
-    "Segmentos y Geografia": r"\b(segment|disaggregation|geographic|revenues by|operating segments)\b",
-    "Deuda y Vencimientos": r"\b(long-term debt|debt maturities|credit facilit|senior notes|interest rate|covenant|moody|standard & poor)\b",
-    "Goodwill y M&A": r"\b(goodwill|acquisitions|intangible assets|business combinations|impairment)\b",
-    "Dividendos y Recompras": r"\b(share repurchase|buyback|treasury stock|dividends declared|capital allocation)\b",
-    "SBC y Non-GAAP": r"\b(stock-based compensation|share-based compensation|non-gaap|adjusted operating)\b",
-    "Directiva e Insiders": r"\b(beneficial ownership|executive compensation|proxy|ceo|chief executive|incentive plan)\b",
-    "Riesgos (Item 1A)": r"\b(risk factors|item 1a|litigation|regulatory risk|cybersecurity)\b",
-    "Guidance y Outlook": r"\b(guidance|outlook|full year|expect|headwind|tailwind)\b",
+    "Segmentos y Geografia": (
+        r"\b(segment|disaggregation|geographic|revenues by|operating segments|"
+        r"segmentos|informaci[oó]n segmentada|distribuci[oó]n geogr[aá]fica|ventas por zona)\b"
+    ),
+    "Deuda, Leases y Vencimientos": (
+        r"\b(long-term debt|debt maturities|credit facilit|senior notes|interest rate|covenant|moody|standard & poor|"
+        r"deuda financiera|vencimientos|pasivos financieros|obligaciones y bonos|calificaci[oó]n crediticia|arrendamientos)\b"
+    ),
+    "Goodwill y M&A": (
+        r"\b(goodwill|acquisitions|intangible assets|business combinations|impairment|"
+        r"fondo de comercio|combinaciones de negocios|activos intangibles|adquisiciones|deterioro)\b"
+    ),
+    "Dividendos y Recompras": (
+        r"\b(share repurchase|buyback|treasury stock|dividends declared|capital allocation|"
+        r"recompra de acciones|autocartera|dividendos|retribuci[oó]n al accionista)\b"
+    ),
+    "SBC y Non-GAAP": (
+        r"\b(stock-based compensation|share-based compensation|non-gaap|adjusted operating|"
+        r"remuneraci[oó]n basada en acciones|medidas alternativas de rendimiento|resultado ajustado)\b"
+    ),
+    "Directiva e Insiders": (
+        r"\b(beneficial ownership|executive compensation|proxy|chief executive|incentive plan|"
+        r"consejo de administraci[oó]n|remuneraciones|participaci[oó]n accionarial|alta direcci[oó]n)\b"
+    ),
+    "Riesgos (Item 1A / Riesgos)": (
+        r"\b(risk factors|item 1a|litigation|regulatory risk|cybersecurity|"
+        r"factores de riesgo|litigios|riesgos regulatorios|gesti[oó]n de riesgos)\b"
+    ),
+    "Guidance, Trimestre y KPIs": (
+        r"\b(guidance|outlook|full year|recurring revenue|arr\b|rpo\b|backlog|"
+        r"perspectivas|previsiones|ingresos recurrentes|cartera de pedidos)\b"
+    ),
 }
+
+FOOTNOTE_BOOST_RE = re.compile(r"\b(note\s+\d+|nota\s+\d+|item\s+7|item\s+8|\$\s*\d|€\s*\d|\d{1,3},\d{3})\b", re.IGNORECASE)
+
+
+def select_balanced_hits(scored_labels: list[tuple[int, int, str]], total_chunks: int, max_hits: int = 20) -> list[str]:
+    """
+    Evita que las primeras 15 menciones en el Indice / Item 1A oculten las Notas Financieras
+    de la segunda mitad del 10-K / Memoria Anual.
+    Reserva hasta la mitad de los slots para la primera mitad y al menos la mitad para el tramo final (50%-100%).
+    """
+    if len(scored_labels) <= max_hits:
+        return [lbl for _, _, lbl in scored_labels]
+
+    midpoint = total_chunks // 2
+    first_half = [item for item in scored_labels if item[0] < midpoint]
+    second_half = [item for item in scored_labels if item[0] >= midpoint]
+
+    # Ordenar cada mitad por relevancia (notas contables y bloques con cifras primero), manteniendo luego orden de aparicion
+    first_half_sorted = sorted(first_half, key=lambda t: (-t[1], t[0]))[: max_hits // 2]
+    second_half_sorted = sorted(second_half, key=lambda t: (-t[1], t[0]))[: max_hits - len(first_half_sorted)]
+
+    combined = sorted(first_half_sorted + second_half_sorted, key=lambda t: t[0])
+    return [lbl for _, _, lbl in combined]
 
 
 def scan_topics_in_chunks(chunks: list[tuple[str, str]]) -> dict[str, list[str]]:
-    hits: dict[str, list[str]] = {k: [] for k in TOPIC_PATTERNS}
-    for label, text in chunks:
+    raw_hits: dict[str, list[tuple[int, int, str]]] = {k: [] for k in TOPIC_PATTERNS}
+    total = max(len(chunks), 1)
+
+    for idx, (label, text) in enumerate(chunks):
         low = text.lower()
+        boost = len(FOOTNOTE_BOOST_RE.findall(text))
         for topic, pattern in TOPIC_PATTERNS.items():
-            if re.search(pattern, low) and len(hits[topic]) < 15:
-                hits[topic].append(label)
-    return hits
+            matches = re.findall(pattern, low)
+            if matches:
+                score = len(matches) * 2 + min(boost, 6)
+                raw_hits[topic].append((idx, score, label))
+
+    return {topic: select_balanced_hits(items, total, max_hits=20) for topic, items in raw_hits.items()}
 
 
 def index_pdf(pdf_path: Path, out_dir: Path) -> tuple[str, int, dict[str, list[str]]]:
@@ -77,7 +130,7 @@ def index_text_file(txt_path: Path, out_dir: Path) -> tuple[str, int, dict[str, 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Indexa PDFs y TXT locales para extractores OpenSpec.")
+    parser = argparse.ArgumentParser(description="Indexa PDFs y TXT locales (EN/ES) para extractores OpenSpec.")
     parser.add_argument("--inputs", required=True, help="Carpeta 00_Inputs")
     parser.add_argument("--out", required=True, help="Carpeta de salida 00_Inputs/indexed")
     args = parser.parse_args()
@@ -88,12 +141,11 @@ def main() -> int:
 
     index_lines = [
         "# Indice Maestro de Documentos Indexados (`00_Inputs/indexed/`)\n",
-        "> Usa este indice para saltar directamente a las paginas o lineas relevantes sin leer archivos enteros.\n",
+        "> Incluye referencias equilibradas entre la primera mitad (Negocio/Riesgos) y la segunda mitad (MD&A y Notas Financieras).\n",
     ]
 
     processed = 0
 
-    # 1. PDFs y TXT directos en 00_Inputs/
     for file_path in sorted(inputs_dir.iterdir()):
         if not file_path.is_file():
             continue
@@ -113,7 +165,6 @@ def main() -> int:
             ref_str = ", ".join(refs) if refs else "Sin coincidencias"
             index_lines.append(f"- **{topic}:** {ref_str}")
 
-    # 2. Markdown ya descargados por fetch_sec_edgar.py en indexed/
     for md_path in sorted(out_dir.glob("sec_*.md")):
         out_name, count, hits = index_text_file(md_path, out_dir)
         processed += 1
